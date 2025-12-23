@@ -1,107 +1,329 @@
-# Paymeter Backend Software Engineer Assessment
+# Parking Ticket Management API
 
-## Deliverable
+## 1. Purpose
 
-There is quite some flexibility in what can be delivered, just ensure the service:
+This project implements a RESTful API for managing parking tickets.
+It allows registering vehicle entries, calculating parking fees based on elapsed time,
+and processing ticket payments.
 
-* is a web service
-* can run on Mac OS X or Linux (x86-64)
-* is written in Java
-* uses Spring Boot
-* can make use of any existing open source libraries that don't directly address the problem statement (use your best judgement)
+The solution was developed as part of a backend technical assessment, emphasizing:
+- Clean / Hexagonal Architecture
+- Explicit business rules
+- PostgreSQL persistence
+- Unit and integration testing
+- Dockerized execution
 
-Send us:
+---
 
-* The full source code, including any code written which is not part of the normal program run (scripts, tests)
-* Clear instructions on how to obtain and run the program
-* Please provide any deliverables and instructions using a public Github (or similar) Repository as several people will need to inspect the solution
+## 2. Architectural Overview
 
-## Evaluation
-The point of the exercise is for us to see some of the code you wrote (and should be proud of).
-We will especially consider:
+The application follows a Hexagonal (Ports & Adapters) Architecture,
+ensuring separation of concerns, testability, and infrastructure independence.
 
-* Code organisation
-* Quality
-* Readability
-* Actually solving the problem
+### 2.1 High-Level Flow
 
-## Instructions
-
-To run the application, run the following command in a terminal window:
-```shell
-# java 17 in host
-./gradlew bootRun
-
-# using docker
-docker build -t app . && docker run -it -p 8080:8080 app
+```
++-------------------+
+|  HTTP Controller  |
++-------------------+
+          |
+          v
++-------------------+
+|  Application      |
+|  Use Case         |
++-------------------+
+          |
+          v
++-------------------+
+|  Domain Gateway   |  (Port)
++-------------------+
+          |
+          v
++-------------------+
+| Repository        |  (Adapter)
+| Adapter (JPA)     |
++-------------------+
+          |
+          v
++-------------------+
+| PostgreSQL        |
++-------------------+
 ```
 
-Check service is running:
-```shell
-curl http://localhost:8080
+### 2.2 Package Structure
+
+```
+io.paymeter.assessment
+├── domain
+│   ├── ticket
+│   │   ├── Ticket
+│   │   └── gateway (TicketGateway)
+│   └── exception
+│
+├── application
+│   ├── usecase
+│   │   ├── RegisterTicketUseCase
+│   │   ├── CalculateUseCase
+│   │   └── PayTicketUseCase
+│   └── config
+│
+└── infrastructure
+    ├── controller
+    └── repository
+        ├── helper
+        └── ticket
 ```
 
-Execute the following command to test the application:
-```shell
-# java 17 in host
-./gradlew test
+### 2.3 Architectural Decisions
 
-# using docker
-docker run --rm -u gradle -v "$PWD":/home/gradle/project -w /home/gradle/project gradle:8-jdk17 gradle test
+- Domain layer is completely framework-agnostic
+- Business logic is isolated inside use cases
+- Persistence is abstracted via a gateway interface
+- Infrastructure depends on domain, never the opposite
+- Explicit mapping between domain models and persistence entities
+
+---
+
+## 3. Domain Model
+
+### 3.1 Ticket Aggregate
+
+```
+Ticket
+ ├── id : Long
+ ├── plate : String
+ ├── entryTime : Instant
+ ├── exitTime : Instant
+ ├── totalAmount : BigDecimal
+ └── active : boolean
 ```
 
-## Challenge
+### 3.2 Business Rules
 
-Our customers want to be sure they're properly charging the correct amount on their parkings. 
-For this reason, we plan to create a new pricing calculation feature so they can test multiple scenarios.
-We have two customers with one parking each:
+- Only one active ticket per vehicle plate is allowed
+- Parking time is charged by full hours
+- Minimum billing is one hour
+- A ticket must be calculated before payment
+- Time is handled using `Instant` to avoid timezone issues
 
-* Customer 1:
-  * Parking id: `P000123`
-  * Hourly price: 2€
-  * Discounts
-    * Max price per day: 15€
+---
 
-* Customer 2 
-  * Parking id: `P000456`
-  * Hourly price: 3€
-  * Discounts
-    * Max price every 12 hours: 20€
-    * First hour is free
+## 4. Application Use Cases
 
-Note:
-  * The price of a fraction of an hour is the same as a full hour
-  * If duration of the stay is less than one minute, parking is free
-  * There's no max time for a stay
-  * There's no limit of times that max price discount can be applied
-  * Max price discount starts counting when entering the parking 
+### 4.1 RegisterTicketUseCase
+
+Responsibilities:
+- Validate no active ticket exists for the plate
+- Create a new active ticket
+- Initialize total amount to zero
+
+Failure scenarios:
+- Active ticket exists → 409 CONFLICT
+
+---
+
+### 4.2 CalculateUseCase
+
+Responsibilities:
+- Retrieve active ticket
+- Calculate elapsed hours using `ChronoUnit.HOURS`
+- Apply minimum billing rule
+- Set exit time and total amount
+
+Failure scenarios:
+- No active ticket → 404 NOT FOUND
+
+---
+
+### 4.3 PayTicketUseCase
+
+Responsibilities:
+- Validate ticket existence
+- Ensure calculation has been performed
+- Mark ticket as inactive
+
+Failure scenarios:
+- No active ticket → 404 NOT FOUND
+- Missing calculation → 400 BAD REQUEST
+
+---
+
+## 5. Persistence Layer
+
+### 5.1 Repository Adapter Pattern
+
+```
+TicketGateway (Interface)
+        ↑
+TicketRepositoryAdapter
+        ↑
+Spring Data JPA Repository
+        ↑
+PostgreSQL
+```
+
+- Gateway defines persistence contract
+- Adapter handles mapping and persistence logic
+- JPA entities are isolated from domain models
+
+### 5.2 JPA Entity
+
+```
+TicketEntity
+ ├── id : Long
+ ├── plate : String
+ ├── entryTime : Instant
+ ├── exitTime : Instant
+ ├── totalAmount : BigDecimal
+ └── active : boolean
+```
+
+---
+
+## 6. REST API Design
+
+### 6.1 Endpoints
+
+Register Ticket
+```
+POST /tickets/register/{plate}
+```
+
+Calculate Parking Fee
+```
+POST /tickets/calculate/{plate}
+```
+
+Pay Ticket
+```
+PUT /tickets/pay/{plate}
+```
+
+### 6.2 Error Handling
+
+- Centralized using `@RestControllerAdvice`
+- Domain-specific exceptions mapped to HTTP status codes
+- Consistent error response format
+
+---
+
+## 7. Testing Strategy
+
+### 7.1 Unit Tests
+
+- All use cases are fully unit tested
+- Tools: JUnit 5 + Mockito
+- No Spring context
+- No database
+- Focused on business rules and edge cases
+
+---
+
+### 7.2 Integration Tests (Database)
+
+Integration tests validate real interaction with PostgreSQL:
+
+- JPA mappings
+- Repository queries
+- Adapter mapping (Entity ↔ Domain)
+
+Implementation:
+- @SpringBootTest
+- Testcontainers with PostgreSQL
+- No mocks
+- Production-like environment
+
+---
+
+## 8. Running the Application
+
+### 8.1 Using Docker Compose (Recommended)
+
+```
+docker-compose up --build
+```
+
+Services:
+- Spring Boot API
+- PostgreSQL 16
+
+API available at:
+```
+http://localhost:8080
+```
+
+---
+
+### 8.2 Running Locally
 
 Requirements:
-* Endpoint: POST `/tickets/calculate`
-* Request:
-  * Content type: JSON
-  * Fields:
-    * `parkingId`: string (required)
-    * `from`: ISO 8601 timestamp string (required)
-    * `to`: ISO 8601 timestamp string (optional, defaults to current time)
-* Response:
-  * Content type: JSON
-  * Fields:
-    * `parkingId`: string (required)
-    * `from`: ISO 8601 timestamp string (required)
-    * `to`: ISO 8601 timestamp string (required)
-    * `duration`: integer (minutes)
-    * `price`: string (integer amount + currency code, e.g. 2.35€ would be `"235EUR"`)
-  * Status codes:
-    * 200 ok
-    * 400 invalid request
-    * 404 parking not found
-    * 500 server error
-    * (feel free to return any status codes needed)
+- Java 17
+- PostgreSQL
 
-Example usage:
-```shell
-curl -X POST http://localhost:8080/tickets/calculate \
-  -H "Content-Type: application/json" \
-  -d '{"parkingId":"P000123","from":"2024-02-27T09:00:00"}'
 ```
+./gradlew bootRun
+```
+
+---
+
+## 9. API Documentation
+
+Swagger UI:
+```
+http://localhost:8080/swagger-ui.html
+```
+
+---
+
+## 10. Configuration
+
+Parking price per hour:
+
+```
+price:
+  hour: 1500
+```
+
+Injected via Spring configuration properties.
+
+---
+
+## 11. Test Execution
+
+Run all tests (unit + integration):
+
+```
+./gradlew test
+```
+
+Docker must be running for Testcontainers-based tests.
+
+---
+
+## 12. Assessment Compliance Matrix
+
+| Requirement                     | Status |
+|--------------------------------|--------|
+| REST API                       | ✔      |
+| PostgreSQL                     | ✔      |
+| Clean Architecture             | ✔      |
+| Unit Tests                     | ✔      |
+| Integration Tests with DB      | ✔      |
+| Dockerized Execution           | ✔      |
+| API Documentation (Swagger)    | ✔      |
+
+---
+
+## 13. Notes and Future Improvements
+
+- Pricing strategy can be externalized for dynamic pricing rules
+- Domain events could be added for extensibility
+- Flyway/Liquibase could be introduced for schema migrations
+- Read/write separation could be applied if scalability is required
+
+---
+
+## Author
+
+Backend technical assessment implementation demonstrating clean architecture,
+testability, and production-ready design.

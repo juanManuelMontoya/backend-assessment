@@ -1,0 +1,49 @@
+version: "3.9"
+
+services:
+  bd_assessment:
+    image: postgres:16
+    container_name: assessment-bd-container
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: assessmentdb
+      POSTGRES_USER: assessment
+      POSTGRES_PASSWORD: "123456"
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U parameta -d parametadb" ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - assessment-volume:/var/lib/postgresql/data
+    networks:
+      - spring-network
+  assessment:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: assessment-image
+    container_name: assessment-container
+    depends_on:
+      bd_assessment:
+        condition: service_healthy
+    environment:
+      PORT: 8080
+      # === DB ===
+      DB_HOST: bd_assessment
+      DB_PORT: 5432
+      DB_NAME: assessmentdb
+      DB_USER: assessment
+      DB_PASSWORD: "123456"
+    ports:
+      - "8080:8080"
+    networks:
+      - spring-network
+
+volumes:
+  assessment-volume:
+
+networks:
+  spring-network:
